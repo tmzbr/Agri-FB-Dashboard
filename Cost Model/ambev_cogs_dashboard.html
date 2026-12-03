@@ -314,15 +314,16 @@ async function init(){
     const focusYears = Object.keys(IGPM_FOCUS).map(Number).sort((a,b)=>a-b);
     projYear = focusYears[focusYears.length-1];
 
-    // Hedge year not started yet: every commodity is carried flat at its last
-    // reported price for the whole year. Real prices take over on their own
-    // as soon as the first day of that year lands in the DB.
+    // Hedge year (and the year still in progress): reported prices to date,
+    // completed through Dec 31 with the last one. With nothing reported yet the
+    // whole year is the last spot, which weighs less as real days come in.
     ['aluminum_spot','aluminum_future','corn','wheat','barley'].forEach(k=>{
-      if(ANNUAL[k][projYear-1] !== undefined) return;
       const rows = DAILY[k].filter(r=>r.v!=null).sort((a,b)=>a.date<b.date?-1:1);
       if(!rows.length) return;
-      ANNUAL[k][projYear-1] = rows[rows.length-1].v;
-      carriedYear = projYear-1;
+      const last = rows[rows.length-1];
+      const lastYear = +last.date.slice(0,4);
+      ANNUAL[k][lastYear] = projectedFullYearAvg(DAILY[k], lastYear);
+      if(lastYear < projYear-1){ ANNUAL[k][projYear-1] = last.v; carriedYear = projYear-1; }
     });
 
     macroDefault.fx   = marketFxFor(projYear-1);        // realized YTD of the HEDGE year held flat through
@@ -515,7 +516,7 @@ function buildLayout(){
         </div>
         <button class="btn-reset" onclick="resetAll()">↺ Reset to defaults</button>
       </div>
-      <div class="footnote" style="margin:6px 0 0;">FX default = ${carriedYear ? `${projYear-1} BCB Focus projection` : `${projYear-1} realized YTD average, held flat through Dec 31`} &middot; IGP-M default = ${projYear} BCB Focus projection.${carriedYear ? ` &middot; ${carriedYear} commodity prices = latest spot held flat all year.` : ''}</div>
+      <div class="footnote" style="margin:6px 0 0;">FX default = ${carriedYear ? `${projYear-1} BCB Focus projection` : `${projYear-1} realized YTD average, held flat through Dec 31`} &middot; IGP-M default = ${projYear} BCB Focus projection. &middot; Commodity prices for an unfinished year = reported to date + latest spot through Dec 31.</div>
 
       <div class="fb-row">
         <span class="fb-section-label">Beer Cost Breakdown</span>
@@ -829,19 +830,13 @@ function renderPriceCharts(){
 
 // ══ REVISION HISTORY CHART ═══════════════════════════════════════════════════
 // Reconstructed retrospectively from daily data: for effective year E, walks
-// day by day through the HEDGE year (E-1) only, using the year-to-date
-// running average as of each day for the "current" leg, against the prior
+// day by day through the HEDGE year (E-1) only, using the "current" leg as of
+// each day (see hedgeAvg), against the prior
 // hedge year's full (fixed) average -- i.e. what the estimate for E would
 // have shown on that day, using only market data (Option A FX, no company
 // override). Doesn't depend on the daily job having logged anything.
 let chartRevision;
 
-function cumulativeSeries(dailyRows, year){
-  const filtered = dailyRows.filter(r=>r.date.slice(0,4)===String(year) && r.v!=null);
-  filtered.sort((a,b)=> a.date<b.date?-1:1);
-  let sum=0, n=0;
-  return filtered.map(r=>{ sum+=r.v; n++; return {date:r.date, avg:sum/n}; });
-}
 function asOf(sortedSeries, dateStr, key){
   let result = null;
   for(const pt of sortedSeries){
@@ -875,6 +870,22 @@ function projectedFullYearAvg(dailySeries, year, asOfDate){
   return (sumYtd + lastRate*remaining) / (rows.length+remaining);
 }
 
+// As projectedFullYearAvg, but a series with nothing reported yet in `year`
+// is its latest price flat (same rule as the headline estimate).
+// Hedge years before FILL_FROM_HEDGE_YEAR keep the plain year-to-date average,
+// so the revision history of past years stays as originally built.
+const FILL_FROM_HEDGE_YEAR = 2026;
+function hedgeAvg(dailySeries, year, asOfDate){
+  if(year < FILL_FROM_HEDGE_YEAR){
+    const v = dailySeries.filter(r=>r.v!=null && r.date.slice(0,4)===String(year) && r.date<=asOfDate).map(r=>r.v);
+    return v.length ? v.reduce((a,b)=>a+b,0)/v.length : null;
+  }
+  const avg = projectedFullYearAvg(dailySeries, year, asOfDate);
+  if(avg!=null) return avg;
+  const prior = dailySeries.filter(r=>r.v!=null && r.date<=asOfDate).sort((a,b)=>a.date<b.date?-1:1);
+  return prior.length ? prior[prior.length-1].v : null;
+}
+
 function computeRevisionTrajectory(effYear){
   const hedgeYear = effYear-1, priorHedgeYear = effYear-2;
   const aluKey = aluMode==='spot' ? 'aluminum_spot' : 'aluminum_future';
@@ -885,9 +896,6 @@ function computeRevisionTrajectory(effYear){
   const priorFx = fxForYear(hedgeYear); // same cascade as the main table: company guidance if available, else market fallback
   if([priorAlu,priorCorn,priorLeg3,priorFx].some(v=>v==null)) return [];
 
-  const cumAlu = cumulativeSeries(DAILY[aluKey], hedgeYear);
-  const cumCorn = cumulativeSeries(DAILY.corn, hedgeYear);
-  const cumLeg3 = cumulativeSeries(DAILY[leg3Mode], hedgeYear);
   const igpmHist = (IGPM_FOCUS_HISTORY[effYear]||[]).slice().sort((a,b)=>a.date<b.date?-1:1);
 
   // Phase 1: within the hedge year itself -- commodities and FX are still
@@ -916,7 +924,9 @@ function computeRevisionTrajectory(effYear){
   return allDates.map(d=>{
     let aluNow, cornNow, leg3Now, fxNow;
     if(d.slice(0,4) === String(hedgeYear)){
-      aluNow = asOf(cumAlu, d, 'avg'); cornNow = asOf(cumCorn, d, 'avg'); leg3Now = asOf(cumLeg3, d, 'avg');
+      aluNow = hedgeAvg(DAILY[aluKey], hedgeYear, d);
+      cornNow = hedgeAvg(DAILY.corn, hedgeYear, d);
+      leg3Now = hedgeAvg(DAILY[leg3Mode], hedgeYear, d);
       fxNow = companyFxForTarget !== undefined ? companyFxForTarget : projectedFullYearAvg(DAILY.fx_market, hedgeYear, d);
     } else {
       aluNow = finalAlu; cornNow = finalCorn; leg3Now = finalLeg3; fxNow = finalFx;
@@ -938,7 +948,7 @@ function renderRevisionChart(){
   const hedgeYear = revisionYear-1;
 
   note.textContent = traj.length
-    ? `Reconstructed day by day: commodities & FX accumulate through ${hedgeYear} (the hedge year), then lock -- IGP-M keeps moving into ${revisionYear} until its latest report. Market FX only, using the ${ALU_LABEL[aluMode]} / ${LEG3_LABEL[leg3Mode]} selection above.`
+    ? `Reconstructed day by day: commodities ${hedgeYear >= FILL_FROM_HEDGE_YEAR ? 'are reported to date + last price through Dec 31' : 'accumulate year to date'} in ${hedgeYear} (the hedge year), then lock -- IGP-M keeps moving into ${revisionYear} until its latest report. Market FX only, using the ${ALU_LABEL[aluMode]} / ${LEG3_LABEL[leg3Mode]} selection above.`
     : `Not enough historical data to reconstruct FY${String(revisionYear).slice(2)} yet.`;
 
   const data = {

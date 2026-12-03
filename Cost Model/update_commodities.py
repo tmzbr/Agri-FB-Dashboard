@@ -83,7 +83,7 @@ import json
 import re
 import sqlite3
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 
 import requests
@@ -558,45 +558,50 @@ def _focus_years() -> range:
     return range(year, max(year + 1, LAST_PROJECTED_YEAR) + 1)
 
 
-def _not_started(conn, table, year) -> bool:
-    last = conn.execute(f"SELECT MAX(date) FROM {table}").fetchone()[0]
-    return bool(last) and year > int(last[:4])
+def _full_year_avg(rows, year):
+    """rows: [(YYYY-MM-DD, value)]. Reported values of `year`, completed through
+    Dec 31 with the latest one while the year is unfinished. A year not started
+    yet is the latest value flat; closed years are the plain average."""
+    rows = sorted((d, v) for d, v in rows if v is not None)
+    if not rows:
+        return None
+    last_date, last = rows[-1]
+    values = [v for d, v in rows if d.startswith(f"{year}-")]
+    if year > int(last_date[:4]):
+        return last
+    if not values:
+        return None
+    remaining = 0
+    if year == int(last_date[:4]):
+        day = date.fromisoformat(last_date) + timedelta(days=1)
+        while day.year == year:
+            remaining += day.weekday() < 5
+            day += timedelta(days=1)
+    return (sum(values) + last * remaining) / (len(values) + remaining)
 
 
 def _avg_year(conn, table, col, year):
-    """Year average. A year that has not started carries the latest price flat
-    (FX uses the BCB Focus expectation for that year instead)."""
-    if _not_started(conn, table, year):
-        if table == "fx_usdbrl":
-            row = conn.execute(
-                "SELECT expectation_median FROM fx_focus WHERE reference_year=? ORDER BY date DESC LIMIT 1",
-                (year,),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                f"SELECT {col} FROM {table} WHERE {col} IS NOT NULL ORDER BY date DESC LIMIT 1"
-            ).fetchone()
+    """Year average (see _full_year_avg). FX for a year not started yet uses
+    the BCB Focus expectation instead of the last rate."""
+    rows = conn.execute(f"SELECT date, {col} FROM {table}").fetchall()
+    if table == "fx_usdbrl" and rows and year > int(max(d for d, _ in rows)[:4]):
+        row = conn.execute(
+            "SELECT expectation_median FROM fx_focus WHERE reference_year=? ORDER BY date DESC LIMIT 1",
+            (year,),
+        ).fetchone()
         return row[0] if row else None
-    return conn.execute(f"SELECT AVG({col}) FROM {table} WHERE date LIKE ?", (f"{year}-%",)).fetchone()[0]
+    return _full_year_avg(rows, year)
 
 
 def _avg_barley_usd_year(conn, year):
-    pattern, tail = f"{year}-%", ""
-    if _not_started(conn, "barley_ncdex", year):
-        pattern, tail = "%", "ORDER BY b.date DESC LIMIT 1"
     rows = conn.execute(
         """
-        SELECT b.close, f1.rate, f2.rate FROM barley_ncdex b
+        SELECT b.date, b.close, f1.rate, f2.rate FROM barley_ncdex b
         JOIN fx_usdbrl f1 ON f1.date = b.date
         JOIN fx_inrbrl f2 ON f2.date = b.date
-        WHERE b.date LIKE ?
-        """ + tail,
-        (pattern,),
+        """
     ).fetchall()
-    if not rows:
-        return None
-    vals = [inr / (usdbrl / inrbrl) for inr, usdbrl, inrbrl in rows]
-    return sum(vals) / len(vals)
+    return _full_year_avg([(d, inr / (usdbrl / inrbrl)) for d, inr, usdbrl, inrbrl in rows], year)
 
 
 def _get_igpm_expectation(conn, year):
