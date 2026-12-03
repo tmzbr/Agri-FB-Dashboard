@@ -581,15 +581,8 @@ def _full_year_avg(rows, year):
 
 
 def _avg_year(conn, table, col, year):
-    """Year average (see _full_year_avg). FX for a year not started yet uses
-    the BCB Focus expectation instead of the last rate."""
+    """Year average (see _full_year_avg)."""
     rows = conn.execute(f"SELECT date, {col} FROM {table}").fetchall()
-    if table == "fx_usdbrl" and rows and year > int(max(d for d, _ in rows)[:4]):
-        row = conn.execute(
-            "SELECT expectation_median FROM fx_focus WHERE reference_year=? ORDER BY date DESC LIMIT 1",
-            (year,),
-        ).fetchone()
-        return row[0] if row else None
     return _full_year_avg(rows, year)
 
 

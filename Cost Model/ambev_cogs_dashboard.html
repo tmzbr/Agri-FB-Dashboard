@@ -326,8 +326,8 @@ async function init(){
       if(lastYear < projYear-1){ ANNUAL[k][projYear-1] = last.v; carriedYear = projYear-1; }
     });
 
-    macroDefault.fx   = marketFxFor(projYear-1);        // realized YTD of the HEDGE year held flat through
-                                                        // Dec 31; BCB Focus if that year has not started.
+    macroDefault.fx   = lastRate(DAILY.fx_market);      // spot PTAX: applies only to the days of the HEDGE
+                                                        // year not realized yet (see fxFor).
     macroDefault.igpm = IGPM_FOCUS[projYear]*100;       // IGP-M genuinely is a forward projection FOR the projected year itself
     macro.fx = macroDefault.fx; macro.igpm = macroDefault.igpm;
     recomputeWeights();
@@ -366,10 +366,19 @@ function fxForYear(year){
                                 // reduces to the plain average for already-complete years)
 }
 function marketFxFor(hedgeYear){
-  return projectedFullYearAvg(DAILY.fx_market, hedgeYear) ?? FX_FOCUS[hedgeYear] ?? null;
+  return projectedFullYearAvg(DAILY.fx_market, hedgeYear) ?? lastRate(DAILY.fx_market);
+}
+function lastRate(series){
+  let last = null;
+  series.forEach(r=>{ if(r.v!=null && (!last || r.date>last.date)) last = r; });
+  return last ? last.v : null;
 }
 function fxFor(effYear){
-  if(effYear === projYear) return macro.fx;   // user-adjustable, only for the forward-looking year
+  if(effYear === projYear){
+    // Hedge-year average: realized PTAX to date + the user's assumption for
+    // the rest of the year (the whole year while nothing is realized).
+    return projectedFullYearAvg(DAILY.fx_market, projYear-1, undefined, macro.fx) ?? macro.fx;
+  }
   return fxForYear(effYear);
 }
 function igpmFor(effYear){
@@ -504,9 +513,9 @@ function buildLayout(){
       <div class="fb-row">
         <span class="fb-section-label">Macro Assumptions</span>
         <div class="fb-slider-wrap">
-          <span class="fb-lbl">USD/BRL</span>
+          <span class="fb-lbl">USD/BRL (rest of ${projYear-1})</span>
           <input id="v-fx" class="fb-val fb-val-input" type="text" inputmode="decimal" autocomplete="off" oninput="onMacroInput('fx', this.value)" onchange="commitMacroInput('fx', this)">
-          <span class="info-icon" title="Average USD/BRL expected for FY${String(projYear-1).slice(2)}, carried forward to convert FY${String(projYear).slice(2)} COGS.">ⓘ</span>
+          <span class="info-icon" title="USD/BRL for the days of ${projYear-1} not realized yet; it drives FY${String(projYear).slice(2)} COGS. Realized days keep their actual rate.">ⓘ</span>
         </div>
         <div class="fb-slider-wrap">
           <span class="fb-lbl">IGP-M</span>
@@ -516,7 +525,7 @@ function buildLayout(){
         </div>
         <button class="btn-reset" onclick="resetAll()">↺ Reset to defaults</button>
       </div>
-      <div class="footnote" style="margin:6px 0 0;">FX default = ${carriedYear ? `${projYear-1} BCB Focus projection` : `${projYear-1} realized YTD average, held flat through Dec 31`} &middot; IGP-M default = ${projYear} BCB Focus projection. &middot; Commodity prices for an unfinished year = reported to date + latest spot through Dec 31.</div>
+      <div class="footnote" style="margin:6px 0 0;">Both apply to FY${String(projYear).slice(2)}. FX default = latest PTAX, used only for the unrealized part of ${projYear-1} &middot; IGP-M default = ${projYear} BCB Focus projection &middot; Commodity prices for an unfinished year = reported to date + latest spot through Dec 31.</div>
 
       <div class="fb-row">
         <span class="fb-section-label">Beer Cost Breakdown</span>
@@ -598,12 +607,12 @@ function buildLayout(){
     <div class="card">
       <div class="card-hdr">
         <span class="card-title">COGS Inflation by Year</span>
-        <span class="card-stat">Company-reported FX through FY${String(Math.max(...Object.keys(FX_COMPANY).map(Number))).slice(2)}, market assumption afterwards</span>
+        <span class="card-stat">Company-reported FX through FY${String(Math.max(...Object.keys(FX_COMPANY).map(Number))).slice(2)}, spot-based assumption afterwards</span>
       </div>
       <div class="tbl-wrap">
         <table><thead id="tbl-head"></thead><tbody id="tbl-body"></tbody></table>
       </div>
-      <div class="src">Sources: Westmetall (LME spot) · TradingView (LME future, NCDEX Barley) · Yahoo Finance (CBOT wheat/corn) · BCB PTAX (USD/BRL) · BCB Focus (projected FX and IGP-M) · BCB SGS 189 (realized IGP-M)</div>
+      <div class="src">Sources: Westmetall (LME spot) · TradingView (LME future, NCDEX Barley) · Yahoo Finance (CBOT wheat/corn) · BCB PTAX (USD/BRL) · BCB Focus (projected IGP-M) · BCB SGS 189 (realized IGP-M)</div>
     </div>
 
   </div>`;
@@ -642,7 +651,7 @@ function renderTable(rows){
       <th>COGS inflation</th>
     </tr>`;
   document.getElementById('tbl-body').innerHTML = rows.map(r=>{
-    const fxUsed = r.year===projYear ? macro.fx : fxFor(r.year);
+    const fxUsed = fxFor(r.year);
     return `
     <tr class="${r.year===projYear ? 'projected':''}">
       <td>FY${String(r.year).slice(2)}${r.year===projYear?'e':''}</td>
@@ -851,12 +860,12 @@ function asOf(sortedSeries, dateStr, key){
 // business days through Dec 31. When the cutoff is the last day of the
 // year (or the year is already complete), this is identical to the plain
 // average -- same formula covers both an in-progress and a closed year.
-function projectedFullYearAvg(dailySeries, year, asOfDate){
+function projectedFullYearAvg(dailySeries, year, asOfDate, fillRate){
   let rows = dailySeries.filter(r=>r.date.slice(0,4)===String(year) && r.v!=null);
   if(asOfDate) rows = rows.filter(r=>r.date<=asOfDate);
   rows.sort((a,b)=> a.date<b.date?-1:1);
   if(!rows.length) return null;
-  const lastRate = rows[rows.length-1].v;
+  const fill = fillRate ?? rows[rows.length-1].v;
   const lastDate = new Date(rows[rows.length-1].date+'T00:00:00');
   let remaining = 0;
   const d = new Date(lastDate); d.setDate(d.getDate()+1);
@@ -867,7 +876,7 @@ function projectedFullYearAvg(dailySeries, year, asOfDate){
     d.setDate(d.getDate()+1);
   }
   const sumYtd = rows.reduce((s,r)=>s+r.v,0);
-  return (sumYtd + lastRate*remaining) / (rows.length+remaining);
+  return (sumYtd + fill*remaining) / (rows.length+remaining);
 }
 
 // As projectedFullYearAvg, but a series with nothing reported yet in `year`
