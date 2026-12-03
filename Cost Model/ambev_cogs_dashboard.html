@@ -561,7 +561,7 @@ function buildLayout(){
           <span class="card-stat" id="proj-stat"></span>
         </div>
         <canvas id="chartTotal"></canvas>
-        <div class="footnote">"e" suffix = projected year (adjustable via Macro Assumptions above)</div>
+        <div class="footnote">"e" suffix = not reported yet &middot; Macro Assumptions above adjust FY${String(projYear).slice(2)}e</div>
       </div>
       <div class="card">
         <div class="card-hdr">
@@ -621,8 +621,13 @@ function buildLayout(){
   syncWeightLabels();
 
   const revSel = document.getElementById('revision-year-select');
-  revSel.innerHTML = YEARS.slice().reverse().map(y=>`<option value="${y}">FY${String(y).slice(2)}${y===projYear?'e':''}</option>`).join('');
+  revSel.innerHTML = YEARS.slice().reverse().map(y=>`<option value="${y}">${fyLabel(y)}</option>`).join('');
   revSel.value = revisionYear;
+}
+
+// "e" marks every fiscal year Ambev has not reported COGS inflation for yet.
+function fyLabel(y){
+  return 'FY' + String(y).slice(2) + (y > Math.max(...Object.keys(REPORTED).map(Number)) ? 'e' : '');
 }
 
 // ══ RENDER ═══════════════════════════════════════════════════════════════════
@@ -654,7 +659,7 @@ function renderTable(rows){
     const fxUsed = fxFor(r.year);
     return `
     <tr class="${r.year===projYear ? 'projected':''}">
-      <td>FY${String(r.year).slice(2)}${r.year===projYear?'e':''}</td>
+      <td>${fyLabel(r.year)}</td>
       <td class="${cls(r.a)}">${pct(r.a)}</td>
       <td class="${cls(r.c)}">${pct(r.c)}</td>
       <td class="${cls(r.b)}">${pct(r.b)}</td>
@@ -666,7 +671,7 @@ function renderTable(rows){
 }
 
 function renderCharts(rows){
-  const labels = rows.map(r=>'FY'+String(r.year).slice(2)+(r.year===projYear?'e':''));
+  const labels = rows.map(r=>fyLabel(r.year));
 
   // Decomposition (stacked bar of weighted contributions).
   // Fixed color/stack order, bottom to top: Corn (blue) - Barley/Wheat (gray)
@@ -1031,7 +1036,7 @@ function computeScenarioRow(alu, leg3, effYear){
 let chartScenario;
 function renderScenarioChart(){
   const years = getFilteredYears();
-  const labels = years.map(y=>'FY'+String(y).slice(2)+(y===projYear?'e':''));
+  const labels = years.map(fyLabel);
   const ctx = document.getElementById('chartScenario').getContext('2d');
   const datasets = SCENARIOS.map(s=>({
     label: s.label,
