@@ -20,7 +20,8 @@ CONTRACT (schemaVersion 1) → Cost Model/cost-model.json
     fxGuidance:   { year: USD/BRL },            # company-reported FX
     igpmRealized: { year: decimal },
     reported:     { year: decimal },            # Ambev COGS/hl growth
-    igpmFocus:    { referenceYear: { d: [...], v: [...] } } }  # median, in %
+    igpmFocus:    { referenceYear: { d: [...], v: [...] } },   # median, in %
+    igpmForward:  { referenceYear: ... } }       # years whose hedge year has no prices yet
   asOf = latest PTAX date (the legacy header's "Latest realized data").
   igpmFocus keeps, per reference year, the rows from the year before it on,
   plus the last row before that: all the revision chart can look up.
@@ -64,17 +65,16 @@ def main():
     focus = {}
     for d, ref, v in q("SELECT date, reference_year, expectation_median FROM igpm_focus ORDER BY reference_year, date"):
         focus.setdefault(ref, []).append((d, v))
-    # A year whose hedge year has no prices yet is left out: the hub page would
-    # show it blank. It comes in by itself with the first prices of that year.
+    # A year whose hedge year has no prices yet goes in its own block, which
+    # older hub builds ignore (they would show that year blank).
     last_year = int(dates[-1][:4])
-    igpm_focus = {}
+    igpm_focus, igpm_forward = {}, {}
     for ref, rows in focus.items():
-        if ref > last_year + 1:
-            continue
         start = f"{ref - 1}-01-01"
         first = next((i for i, (d, _) in enumerate(rows) if d >= start), len(rows))
         kept = rows[max(0, first - 1):]
-        igpm_focus[str(ref)] = {"d": [d for d, _ in kept], "v": [v for _, v in kept]}
+        target = igpm_forward if ref > last_year + 1 else igpm_focus
+        target[str(ref)] = {"d": [d for d, _ in kept], "v": [v for _, v in kept]}
 
     as_of = q("SELECT MAX(date) FROM fx_usdbrl")[0][0]
     doc = {
@@ -85,6 +85,7 @@ def main():
         "igpmRealized": {str(y): v for y, v in q("SELECT year, value FROM igpm_realized ORDER BY 1")},
         "reported": {str(y): v for y, v in q("SELECT effective_year, value FROM cogs_inflation_reported ORDER BY 1")},
         "igpmFocus": igpm_focus,
+        "igpmForward": igpm_forward,
     }
     con.close()
 
