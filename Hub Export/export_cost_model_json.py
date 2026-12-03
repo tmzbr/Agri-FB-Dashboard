@@ -64,8 +64,13 @@ def main():
     focus = {}
     for d, ref, v in q("SELECT date, reference_year, expectation_median FROM igpm_focus ORDER BY reference_year, date"):
         focus.setdefault(ref, []).append((d, v))
+    # A year whose hedge year has no prices yet is left out: the hub page would
+    # show it blank. It comes in by itself with the first prices of that year.
+    last_year = int(dates[-1][:4])
     igpm_focus = {}
     for ref, rows in focus.items():
+        if ref > last_year + 1:
+            continue
         start = f"{ref - 1}-01-01"
         first = next((i for i, (d, _) in enumerate(rows) if d >= start), len(rows))
         kept = rows[max(0, first - 1):]

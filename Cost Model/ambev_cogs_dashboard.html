@@ -180,6 +180,7 @@ let macroDefault = { fx:null, igpm:null };
 let CW = { alu:36, corn:6.4, leg3:12, igpm:45.6 };       // editable weight sliders (raw units, auto-normalized)
 let CWDefault = { alu:36, corn:6.4, leg3:12, igpm:45.6 };
 let projYear = null;                       // the forward-looking year (no realized data yet)
+let carriedYear = null;                    // hedge year with no prices yet (filled by carrying the last spot), if any
 
 function recomputeWeights(){
   const sum = CW.alu+CW.corn+CW.leg3+CW.igpm;
@@ -313,10 +314,19 @@ async function init(){
     const focusYears = Object.keys(IGPM_FOCUS).map(Number).sort((a,b)=>a-b);
     projYear = focusYears[focusYears.length-1];
 
-    macroDefault.fx   = projectedFullYearAvg(DAILY.fx_market, projYear-1); // realized YTD of the HEDGE year,
-                                                        // held flat at the last reported rate through Dec 31 --
-                                                        // this is the projected full-year average, carried into
-                                                        // the projected year (not a forward FX guess).
+    // Hedge year not started yet: every commodity is carried flat at its last
+    // reported price for the whole year. Real prices take over on their own
+    // as soon as the first day of that year lands in the DB.
+    ['aluminum_spot','aluminum_future','corn','wheat','barley'].forEach(k=>{
+      if(ANNUAL[k][projYear-1] !== undefined) return;
+      const rows = DAILY[k].filter(r=>r.v!=null).sort((a,b)=>a.date<b.date?-1:1);
+      if(!rows.length) return;
+      ANNUAL[k][projYear-1] = rows[rows.length-1].v;
+      carriedYear = projYear-1;
+    });
+
+    macroDefault.fx   = marketFxFor(projYear-1);        // realized YTD of the HEDGE year held flat through
+                                                        // Dec 31; BCB Focus if that year has not started.
     macroDefault.igpm = IGPM_FOCUS[projYear]*100;       // IGP-M genuinely is a forward projection FOR the projected year itself
     macro.fx = macroDefault.fx; macro.igpm = macroDefault.igpm;
     recomputeWeights();
@@ -327,7 +337,8 @@ async function init(){
     YEARS = [];
     for(let y=minYear+2; y<=projYear; y++) YEARS.push(y);
 
-    revisionYear = projYear;
+    // The revision chart needs daily data in the hedge year.
+    revisionYear = carriedYear===projYear-1 ? projYear-1 : projYear;
 
     const lastRealDate = fxRows.length ? fxRows[fxRows.length-1].date : null;
     document.getElementById('last-upd').textContent = lastRealDate ? `Latest realized data: ${lastRealDate} · Projection: FY${String(projYear).slice(2)}e` : '—';
@@ -350,8 +361,11 @@ async function init(){
 // ══ CALC ═════════════════════════════════════════════════════════════════════
 function fxForYear(year){
   if(FX_COMPANY[year] !== undefined) return FX_COMPANY[year];
-  return projectedFullYearAvg(DAILY.fx_market, year-1); // Option A fallback (same formula as the macro default;
-                                                          // reduces to the plain average for already-complete years)
+  return marketFxFor(year-1);   // Option A fallback (same formula as the macro default;
+                                // reduces to the plain average for already-complete years)
+}
+function marketFxFor(hedgeYear){
+  return projectedFullYearAvg(DAILY.fx_market, hedgeYear) ?? FX_FOCUS[hedgeYear] ?? null;
 }
 function fxFor(effYear){
   if(effYear === projYear) return macro.fx;   // user-adjustable, only for the forward-looking year
@@ -501,7 +515,7 @@ function buildLayout(){
         </div>
         <button class="btn-reset" onclick="resetAll()">↺ Reset to defaults</button>
       </div>
-      <div class="footnote" style="margin:6px 0 0;">FX default = ${projYear-1} realized YTD average, held flat through Dec 31 &middot; IGP-M default = ${projYear} BCB Focus projection.</div>
+      <div class="footnote" style="margin:6px 0 0;">FX default = ${carriedYear ? `${projYear-1} BCB Focus projection` : `${projYear-1} realized YTD average, held flat through Dec 31`} &middot; IGP-M default = ${projYear} BCB Focus projection.${carriedYear ? ` &middot; ${carriedYear} commodity prices = latest spot held flat all year.` : ''}</div>
 
       <div class="fb-row">
         <span class="fb-section-label">Beer Cost Breakdown</span>
@@ -583,7 +597,7 @@ function buildLayout(){
     <div class="card">
       <div class="card-hdr">
         <span class="card-title">COGS Inflation by Year</span>
-        <span class="card-stat">Company-reported FX through FY${String(projYear-1).slice(2)}, market assumption in FY${String(projYear).slice(2)}e</span>
+        <span class="card-stat">Company-reported FX through FY${String(Math.max(...Object.keys(FX_COMPANY).map(Number))).slice(2)}, market assumption afterwards</span>
       </div>
       <div class="tbl-wrap">
         <table><thead id="tbl-head"></thead><tbody id="tbl-body"></tbody></table>
@@ -750,7 +764,8 @@ function renderCharts(rows){
 function rangeStartYm(){
   if(rangeMode==='full') return null;
   const n = rangeMode==='5y' ? 5 : 10;
-  return String(projYear-n+1)+'-01';
+  const lastDataYear = +MONTHLY.corn[MONTHLY.corn.length-1].ym.slice(0,4);
+  return String(lastDataYear-n+2)+'-01';
 }
 function filteredMonthly(key){
   const start = rangeStartYm();

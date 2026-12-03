@@ -548,20 +548,50 @@ def upsert_fx_focus(conn, trade_date, reference_year, median, mean, source):
 
 BEER_WEIGHTS = {"aluminum": 0.36, "corn": 0.064, "barley": 0.12, "igpm": 0.456}
 
+# Furthest fiscal year the model is rolled to. Bump it to roll forward again.
+LAST_PROJECTED_YEAR = 2028
+
+
+def _focus_years() -> range:
+    """Current year through the furthest projected one (at least next year)."""
+    year = datetime.now(timezone.utc).year
+    return range(year, max(year + 1, LAST_PROJECTED_YEAR) + 1)
+
+
+def _not_started(conn, table, year) -> bool:
+    last = conn.execute(f"SELECT MAX(date) FROM {table}").fetchone()[0]
+    return bool(last) and year > int(last[:4])
+
 
 def _avg_year(conn, table, col, year):
+    """Year average. A year that has not started carries the latest price flat
+    (FX uses the BCB Focus expectation for that year instead)."""
+    if _not_started(conn, table, year):
+        if table == "fx_usdbrl":
+            row = conn.execute(
+                "SELECT expectation_median FROM fx_focus WHERE reference_year=? ORDER BY date DESC LIMIT 1",
+                (year,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                f"SELECT {col} FROM {table} WHERE {col} IS NOT NULL ORDER BY date DESC LIMIT 1"
+            ).fetchone()
+        return row[0] if row else None
     return conn.execute(f"SELECT AVG({col}) FROM {table} WHERE date LIKE ?", (f"{year}-%",)).fetchone()[0]
 
 
 def _avg_barley_usd_year(conn, year):
+    pattern, tail = f"{year}-%", ""
+    if _not_started(conn, "barley_ncdex", year):
+        pattern, tail = "%", "ORDER BY b.date DESC LIMIT 1"
     rows = conn.execute(
         """
         SELECT b.close, f1.rate, f2.rate FROM barley_ncdex b
         JOIN fx_usdbrl f1 ON f1.date = b.date
         JOIN fx_inrbrl f2 ON f2.date = b.date
         WHERE b.date LIKE ?
-        """,
-        (f"{year}-%",),
+        """ + tail,
+        (pattern,),
     ).fetchall()
     if not rows:
         return None
@@ -757,7 +787,7 @@ def run_daily_update() -> int:
         print(f"[INRBRL] FAILED: {e}", file=sys.stderr)
 
     # --- IGP-M (Focus) ---
-    for target_year in (datetime.now(timezone.utc).year, datetime.now(timezone.utc).year + 1):
+    for target_year in _focus_years():
         try:
             d, median, mean = get_bcb_igpm_focus_latest(target_year)
             upsert_igpm(conn, d, target_year, median, mean, "bcb/focus")
@@ -768,7 +798,7 @@ def run_daily_update() -> int:
             print(f"[IGP-M Focus {target_year}] FAILED: {e}", file=sys.stderr)
 
     # --- Câmbio (Focus) ---
-    for target_year in (datetime.now(timezone.utc).year, datetime.now(timezone.utc).year + 1):
+    for target_year in _focus_years():
         try:
             d, median, mean = get_bcb_fx_focus_latest(target_year)
             upsert_fx_focus(conn, d, target_year, median, mean, "bcb/focus")
@@ -789,7 +819,7 @@ def run_daily_update() -> int:
 
     # --- Beer Cost Inflation estimate (current + next effective year) ---
     guidance = get_fx_guidance(conn)
-    for eff_year in (datetime.now(timezone.utc).year, datetime.now(timezone.utc).year + 1):
+    for eff_year in _focus_years():
         try:
             market_result = compute_beer_cost_inflation(conn, eff_year)
             company_result = None
