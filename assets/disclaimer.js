@@ -5,7 +5,8 @@
      1. a versao curta fica visivel em todas as paginas do dashboard (rodape);
      2. o trecho "aviso legal" / "disclaimer" leva para a versao completa, que
         vive em pagina dedicada (/disclaimer.html);
-     3. o idioma do texto acompanha o idioma do dashboard.
+     3. o idioma do texto acompanha o idioma do dashboard — aqui, ingles em
+        todos eles (ver TEXT abaixo).
 
    Um unico arquivo serve os 25 modulos: cada HTML carrega
      <script src="/assets/disclaimer.js" defer></script>
@@ -22,34 +23,18 @@
   var MARKER = 'compliance-disclaimer-bar';
   var HREF   = '/disclaimer.html';
 
+  /* Disclaimer sempre em ingles, inclusive nos modulos com lang="pt-BR"
+     (SECEX, Sector News, Weather e Sugar Monitor): o portal e o padrao da
+     equipe sao em ingles, e o compliance pede um idioma so, nao os dois. */
   var TEXT = {
-    pt: {
-      before: 'Mera compilação de informações de fontes internas e externas, sem ' +
-              'recomendação de investimento ou opinião do analista responsável, da ' +
-              'equipe de Research ou da Instituição, cabendo ao usuário realizar suas ' +
-              'próprias análises. Mais informações no ',
-      link:   'aviso legal',
-      after:  '.',
-      aria:   'Aviso legal',
-      hash:   '#pt'
-    },
-    en: {
-      before: 'Mere compilation of information from internal and external sources, ' +
-              'without any investment recommendation or opinion of the responsible ' +
-              'analyst, the Research team or the Institution, with users being ' +
-              'responsible for conducting their own analysis. Further information in the ',
-      link:   'disclaimer',
-      after:  '.',
-      aria:   'Disclaimer',
-      hash:   '#en'
-    }
+    before: 'Mere compilation of information from internal and external sources, ' +
+            'without any investment recommendation or opinion of the responsible ' +
+            'analyst, the Research team or the Institution, with users being ' +
+            'responsible for conducting their own analysis. Further information in the ',
+    link:   'disclaimer',
+    after:  '.',
+    aria:   'Disclaimer'
   };
-
-  /* Idioma: <html lang="pt-BR"> -> portugues; qualquer outro -> ingles. */
-  function pickLang() {
-    var lang = (document.documentElement.getAttribute('lang') || '').toLowerCase();
-    return lang.indexOf('pt') === 0 ? 'pt' : 'en';
-  }
 
   /* Tema: o portal é escuro e os modulos sao claros. Em vez de manter duas
      listas, a barra le a cor de fundo efetiva da pagina e escolhe sozinha. */
@@ -92,7 +77,7 @@
     if (document.querySelector('.' + MARKER)) return;      // idempotente
     if (!document.body) return;
 
-    var t = TEXT[pickLang()];
+    var t = TEXT;
 
     injectStyle(isDarkPage());
 
@@ -104,7 +89,7 @@
     p.appendChild(document.createTextNode(t.before));
 
     var a = document.createElement('a');
-    a.href = HREF + t.hash;
+    a.href = HREF;
     a.target = '_blank';                 /* os modulos rodam dentro do iframe */
     a.rel = 'noopener';
     a.textContent = t.link;
