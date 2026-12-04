@@ -1280,6 +1280,8 @@ function salvarNovoCluster(){{
 }}
 
 </script>
+<!-- Compliance: versao curta do disclaimer no rodape (ver /disclaimer.html) -->
+<script src="/assets/disclaimer.js" defer></script>
 </body>
 </html>"""
 
